@@ -64,7 +64,7 @@
 //     heading-marker / blockquote-marker as style pushes is possible but
 //     deferred.
 
-import { DIGIT, LETTER, enter, fallback, goto, leave, match, on, within } from "@twinkleplop/core";
+import { DIGIT, LETTER, enter, fallback, goto, leave, match, on } from "@twinkleplop/core";
 import * as TOKENS from "@twinkleplop/core/tokens";
 import { define_grammar } from "@twinkleplop/core/compile";
 
@@ -141,6 +141,24 @@ const EMPH_OPENERS = [
   match("*", TOKENS.italic_open, enter("italic_star_body")),
   match("_", TOKENS.italic_open, enter("italic_under_body")),
 ];
+
+// a link title runs over a line break until the paragraph ends: a blank line
+// or a line that starts a block that can interrupt a paragraph
+const PARAGRAPH_INTERRUPTS = [
+  "\n",
+  "\r",
+  "#",
+  ">",
+  "```",
+  "~~~",
+  "- ",
+  "* ",
+  "+ ",
+  "---",
+  "***",
+  "___",
+];
+const TITLE_ENDS = ["\n", "\r\n"].flatMap((eol) => PARAGRAPH_INTERRUPTS.map((line) => eol + line));
 
 const LINE_SUB_RULES = [HARD_BREAK_BACKSLASH, ESCAPE_RULE];
 
@@ -401,11 +419,42 @@ export default define_grammar({
         // current frame and leak the intervening emphasis frames,
         // breaking the reclassifier's style stack.
         match(")", TOKENS.url_link, leave()),
-        on("\n", leave()),
-        within('"', '"', TOKENS.url_title, { escape: "\\", multiline: false }),
-        within("'", "'", TOKENS.url_title, { escape: "\\", multiline: false }),
+        on(["\n", "\r\n"], leave()),
+        match('"', TOKENS.url_title, enter("title_double")),
+        match("'", TOKENS.url_title, enter("title_single")),
         fallback({ token: TOKENS.url }),
       ],
+    },
+
+    // -------------------------------------------------------------------
+    // link title. commonmark lets a title run over line breaks as long as
+    // it holds no blank line, so the body takes a line break and ends
+    // only where the paragraph does (a blank line or a line that starts
+    // another block). the end is not taken: link_destination reads the
+    // line break and closes the link there.
+    // -------------------------------------------------------------------
+    title_double: {
+      rules: [
+        on(TITLE_ENDS, leave()),
+        match("\\", TOKENS.url_title, enter("title_escape")),
+        match('"', TOKENS.url_title, leave()),
+        fallback({ token: TOKENS.url_title }),
+      ],
+    },
+
+    title_single: {
+      rules: [
+        on(TITLE_ENDS, leave()),
+        match("\\", TOKENS.url_title, enter("title_escape")),
+        match("'", TOKENS.url_title, leave()),
+        fallback({ token: TOKENS.url_title }),
+      ],
+    },
+
+    // a backslash takes the next char, but never a line break, so a blank
+    // line after it still ends the title
+    title_escape: {
+      rules: [on(["\n", "\r"], leave()), fallback({ token: TOKENS.url_title, exit: true })],
     },
 
     link_reference_label: {

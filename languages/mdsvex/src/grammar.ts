@@ -126,6 +126,14 @@ const PARAGRAPH_ENDS = [
   "\n{/",
 ];
 
+// a link title runs over a line break until the paragraph ends, and stops
+// before the cr of a crlf so the cr is not part of it
+const TITLE_ENDS = [...PARAGRAPH_ENDS, ...PARAGRAPH_ENDS.map((end) => `\r${end}`)];
+const TITLE = [
+  match('"', TOKENS.url_title, enter("title_double")),
+  match("'", TOKENS.url_title, enter("title_single")),
+];
+
 const COMMENT = within("<!--", "-->", TOKENS.comment);
 const CLOSE_TAG = match("</", TOKENS.punctuation, enter("close_tag"));
 const EXPRESSION = match("{", TOKENS.expression, enter("brace_start"));
@@ -696,12 +704,11 @@ export default define_grammar({
 
     link_definition_destination: {
       rules: [
-        on("\n", goto("block_start")),
+        on(["\n", "\r\n"], goto("block_start")),
         on(WS),
         ESCAPE_RULE,
         EXPRESSION,
-        within('"', '"', TOKENS.url_title, { escape: "\\", multiline: false }),
-        within("'", "'", TOKENS.url_title, { escape: "\\", multiline: false }),
+        ...TITLE,
         fallback({ token: TOKENS.url }),
       ],
     },
@@ -827,13 +834,40 @@ export default define_grammar({
     link_destination: {
       rules: [
         match(")", TOKENS.url_link, leave()),
-        on("\n", leave()),
+        on(["\n", "\r\n"], leave()),
         ESCAPE_RULE,
         EXPRESSION,
-        within('"', '"', TOKENS.url_title, { escape: "\\", multiline: false }),
-        within("'", "'", TOKENS.url_title, { escape: "\\", multiline: false }),
+        ...TITLE,
         fallback({ token: TOKENS.url }),
       ],
+    },
+
+    // commonmark lets a title run over line breaks as long as it holds no
+    // blank line, so the body takes a line break and ends where the
+    // paragraph does. the end is not taken: the destination state reads
+    // the line break and closes there.
+    title_double: {
+      rules: [
+        on(TITLE_ENDS, leave()),
+        match("\\", TOKENS.url_title, enter("title_escape")),
+        match('"', TOKENS.url_title, leave()),
+        fallback({ token: TOKENS.url_title }),
+      ],
+    },
+
+    title_single: {
+      rules: [
+        on(TITLE_ENDS, leave()),
+        match("\\", TOKENS.url_title, enter("title_escape")),
+        match("'", TOKENS.url_title, leave()),
+        fallback({ token: TOKENS.url_title }),
+      ],
+    },
+
+    // a backslash takes the next char, but never a line break, so a blank
+    // line after it still ends the title
+    title_escape: {
+      rules: [on(["\n", "\r"], leave()), fallback({ token: TOKENS.url_title, exit: true })],
     },
 
     link_reference_label: {
