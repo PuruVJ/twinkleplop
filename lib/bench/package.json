@@ -2,6 +2,12 @@
   "name": "@twinkleplop/bench",
   "version": "0.0.1",
   "private": true,
+  "homepage": "https://twinkleplop.pngwn.at",
+  "author": {
+    "name": "pngwn",
+    "email": "hello@pngwn.io",
+    "url": "https://pngwn.at"
+  },
   "type": "module",
   "scripts": {
     "bench:compare": "node --expose-gc compare/bin/compare.mjs",
@@ -32,14 +38,9 @@
     "@twinkleplop/svelte": "workspace:*",
     "@twinkleplop/toml": "workspace:*",
     "fast-check": "^4.11.0",
+    "mdast-util-from-markdown": "^2.0.3",
     "prismjs": "^1.30.0",
     "shiki": "^3.12.0",
     "vitest": "^4.1.5"
-  },
-  "author": {
-    "name": "pngwn",
-    "email": "hello@pngwn.io",
-    "url": "https://pngwn.at"
-  },
-  "homepage": "https://twinkleplop.pngwn.at"
+  }
 }
