@@ -69,6 +69,13 @@ describe("stack balance", () => {
   });
 });
 
+describe("an escape takes a whole astral char", () => {
+  it("an escaped astral char is one escape, not split between its halves", () => {
+    const escapes = get_tokens('["\\😀"]').filter((t) => t.type === "string_escape");
+    expect(escapes.map((t) => t.match)).toEqual(["\\😀"]);
+  });
+});
+
 describe("strings end at the line break", () => {
   // positions differ between the two inputs, so compare type and text
   const after_break = (input: string) => {

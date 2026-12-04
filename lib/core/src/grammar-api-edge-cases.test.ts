@@ -352,6 +352,15 @@ describe("match_within: multiline false", () => {
     }
   });
 
+  test("an escaped astral char stays in the one token, halves together", () => {
+    // the escape and the body share the token, so nothing splits them
+    const src = '"\\😀" x';
+    expect(token_values(tokenize(src, compiled), src)).toEqual([
+      { type: "string", value: '"\\😀"' },
+      { type: "word", value: "x" },
+    ]);
+  });
+
   test("a form that ends at the line break still takes it, crlf included", () => {
     const comment = compile({
       name: "match-within-line-comment",

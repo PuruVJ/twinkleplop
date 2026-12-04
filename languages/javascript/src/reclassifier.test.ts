@@ -1100,6 +1100,16 @@ describe("may_embed_groups", () => {
   });
 });
 
+describe("JavaScript escapes take a whole astral char", () => {
+  it.each([["'\\😀'"], ['"\\😀"'], ["`\\😀`"]])("%j has one escape, not split", (input) => {
+    expect(
+      enrich(input)
+        .filter((t) => t.type === "string_escape")
+        .map((t) => t.value),
+    ).toEqual(["\\😀"]);
+  });
+});
+
 describe("JavaScript strings end at the line break", () => {
   // positions differ between the two inputs, so compare type and text
   const after_break = (input) => {

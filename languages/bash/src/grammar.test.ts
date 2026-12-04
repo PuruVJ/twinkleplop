@@ -199,6 +199,20 @@ describe("backslash escapes outside quotes", () => {
     expect(read("echo it\\'s\necho done").map(([type]) => type)).not.toContain("string");
   });
 
+  it("an escaped astral char is one escape, not split between its halves", () => {
+    expect(read("echo \\😀 done")).toEqual([
+      ["builtin", "echo"],
+      ["string_escape", "\\😀"],
+      ["keyword", "done"],
+    ]);
+    // a lone high half is still taken alone
+    expect(read("echo \\\ud83dx")).toEqual([
+      ["builtin", "echo"],
+      ["string_escape", "\\\ud83d"],
+      ["identifier", "x"],
+    ]);
+  });
+
   it("an escaped dollar is not a variable", () => {
     expect(read("echo \\$HOME")).toEqual([
       ["builtin", "echo"],

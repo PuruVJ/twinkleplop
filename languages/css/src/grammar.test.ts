@@ -53,6 +53,13 @@ describe("CSS Grammar", () => {
   }
 });
 
+describe("an escape takes a whole astral char", () => {
+  it("an escaped astral char is one escape, not split between its halves", () => {
+    const escapes = get_tokens("a { content: '\\😀'; }").filter((t) => t.type === "string_escape");
+    expect(escapes.map((t) => t.match)).toEqual(["\\😀"]);
+  });
+});
+
 describe("strings end at the line break", () => {
   const crosses_break = (input: string) => {
     const nl = input.indexOf("\n");
