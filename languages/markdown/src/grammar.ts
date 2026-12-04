@@ -65,6 +65,7 @@
 //     deferred.
 
 import { DIGIT, LETTER, enter, fallback, goto, leave, match, on } from "@twinkleplop/core";
+import type { GrammarRule, GrammarState } from "@twinkleplop/core";
 import * as TOKENS from "@twinkleplop/core/tokens";
 import { define_grammar } from "@twinkleplop/core/compile";
 
@@ -142,23 +143,273 @@ const EMPH_OPENERS = [
   match("_", TOKENS.italic_open, enter("italic_under_body")),
 ];
 
-// a link title runs over a line break until the paragraph ends: a blank line
-// or a line that starts a block that can interrupt a paragraph
-const PARAGRAPH_INTERRUPTS = [
-  "\n",
-  "\r",
-  "#",
-  ">",
-  "```",
-  "~~~",
-  "- ",
-  "* ",
-  "+ ",
-  "---",
-  "***",
-  "___",
+// ---------------------------------------------------------------------------
+// link title line ends.
+//
+// commonmark lets a link title run over line breaks until its paragraph
+// ends, so at each line break in a title a probe reads the next line and
+// decides. the paragraph ends at a blank line, or at a line that starts a
+// block that can interrupt a paragraph (commonmark 0.31.2, with at most 3
+// spaces of indent): an atx heading, a block quote, a code fence, a
+// thematic break, a setext underline, a list item that is not empty (an
+// ordered one only when it starts at 1), and an html block of types 1 to 6.
+//
+// each probe state resolves to title_end (the paragraph ends: the title
+// leaves without taking the line break) or title_break (the title takes
+// the line break and goes on). a probe left open at the end of the input
+// takes its state's `fallback` with the same meaning; title_eof_end then
+// hands the last line to block_start.
+// ---------------------------------------------------------------------------
+
+const LINE_BREAKS = ["\r\n", "\n", "\r"];
+const EOL = ["\n", "\r"];
+const BLANK = [" ", "\t"];
+const ASCII_LETTERS = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+const ENDS = goto("title_end");
+const GOES_ON = enter("title_break");
+
+// a probe state that reads a line: `ends_at_eof` is the verdict when the
+// input stops inside it, `other` the verdict for an unlisted char
+function title_probe(
+  ends_at_eof: boolean,
+  rules: GrammarRule[],
+  other: Partial<GrammarRule> = GOES_ON,
+): GrammarState {
+  return {
+    mode: "probe",
+    fallback: ends_at_eof ? "title_eof_end" : "title_break",
+    rules: [...rules, fallback(other)],
+  };
+}
+
+// html block start conditions 1 (an open tag only) and 6 (open or close)
+const HTML_RAW_TAGS = ["pre", "script", "style", "textarea"];
+const HTML_BLOCK_TAGS = [
+  "address",
+  "article",
+  "aside",
+  "base",
+  "basefont",
+  "blockquote",
+  "body",
+  "caption",
+  "center",
+  "col",
+  "colgroup",
+  "dd",
+  "details",
+  "dialog",
+  "dir",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "frame",
+  "frameset",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "head",
+  "header",
+  "hr",
+  "html",
+  "iframe",
+  "legend",
+  "li",
+  "link",
+  "main",
+  "menu",
+  "menuitem",
+  "nav",
+  "noframes",
+  "ol",
+  "optgroup",
+  "option",
+  "p",
+  "param",
+  "search",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "title",
+  "tr",
+  "track",
+  "ul",
 ];
-const TITLE_ENDS = ["\n", "\r\n"].flatMap((eol) => PARAGRAPH_INTERRUPTS.map((line) => eol + line));
+
+// tag names match without regard to case, one char per probe state. the
+// states form the smallest automaton for the names: two prefixes share a
+// state when the same rest of the line completes both. a name of type 1
+// ends with a space, a tab, `>` or the line end; one of type 6 also with `/>`
+function html_tag_states(): { states: Record<string, GrammarState>; open: string; close: string } {
+  const states: Record<string, GrammarState> = {};
+  const names = new Map<string, string>();
+  // completions are `rest:type` pairs, the key is their sorted list
+  const state_for = (completions: string[]): string => {
+    const key = [...completions].sort().join(",");
+    let name = names.get(key);
+    if (name !== undefined) return name;
+    name = `title_html_${names.size}`;
+    names.set(key, name);
+    const rules: GrammarRule[] = [];
+    let complete = false;
+    if (completions.includes(":1") || completions.includes(":6")) {
+      complete = true;
+      rules.push(on([...BLANK, ...EOL, ">"], ENDS));
+      if (completions.includes(":6")) rules.push(on("/>", ENDS));
+    }
+    const next = new Map<string, string[]>();
+    for (const completion of completions) {
+      if (completion.startsWith(":")) continue;
+      const list = next.get(completion[0]) ?? [];
+      list.push(completion.slice(1));
+      next.set(completion[0], list);
+    }
+    for (const [char, rest] of next) {
+      const cases = char === char.toUpperCase() ? [char] : [char, char.toUpperCase()];
+      rules.push(on(cases, enter(state_for(rest))));
+    }
+    states[name] = title_probe(complete, rules);
+    return name;
+  };
+  const block = HTML_BLOCK_TAGS.map((tag) => `${tag}:6`);
+  const open = state_for([...HTML_RAW_TAGS.map((tag) => `${tag}:1`), ...block]);
+  const close = state_for(block);
+  return { states, open, close };
+}
+
+const HTML_TAGS = html_tag_states();
+
+// the start of a line in a title after `indent` spaces
+function title_line_start(indent: number): GrammarState {
+  return title_probe(true, [
+    on(EOL, ENDS),
+    on(" ", enter(indent < 3 ? `title_line_${indent + 1}` : "title_blank")),
+    on("\t", enter("title_blank")),
+    on(
+      [..."123456"].flatMap((n) => [" ", "\t", ...EOL].map((after) => "#".repeat(+n) + after)),
+      ENDS,
+    ),
+    on(["######", "#####", "####", "###", "##", "#"], enter("title_atx")),
+    on([">", "~~~"], ENDS),
+    on("```", enter("title_fence")),
+    on("-", enter("title_dash")),
+    on("*", enter("title_star")),
+    on("_", enter("title_under")),
+    on("+", enter("title_bullet")),
+    on("=", enter("title_setext")),
+    on(
+      Array.from({ length: 9 }, (_, zeros) => "0".repeat(zeros) + "1").flatMap((n) => [
+        `${n}.`,
+        `${n})`,
+      ]),
+      enter("title_bullet"),
+    ),
+    on(["<!--", "<?", "<![CDATA[", ...ASCII_LETTERS.map((letter) => `<!${letter}`)], ENDS),
+    on("</", enter(HTML_TAGS.close)),
+    on("<", enter(HTML_TAGS.open)),
+  ]);
+}
+
+// a thematic break of `char`, `count` of them seen so far
+function title_thematic(char: string, count: number, name: string): GrammarState {
+  if (count >= 3) return title_probe(true, [on([char, ...BLANK]), on(EOL, ENDS)]);
+  return title_probe(false, [on(BLANK), on(char, enter(`${name}_${count + 1}`))]);
+}
+
+// every state here starts with `title_`, mdsvex takes them by that prefix
+const TITLE_STATES: Record<string, GrammarState> = {
+  // the end is not taken: the destination state reads the line break and
+  // closes the link there
+  title_double: {
+    rules: [
+      match('"', TOKENS.url_title, leave()),
+      match("\\", TOKENS.url_title, enter("title_escape")),
+      on(LINE_BREAKS, enter("title_line")),
+      fallback({ token: TOKENS.url_title }),
+    ],
+  },
+  title_single: {
+    rules: [
+      match("'", TOKENS.url_title, leave()),
+      match("\\", TOKENS.url_title, enter("title_escape")),
+      on(LINE_BREAKS, enter("title_line")),
+      fallback({ token: TOKENS.url_title }),
+    ],
+  },
+  // a backslash takes the next char, but never a line break, so a blank
+  // line after it still ends the title
+  title_escape: {
+    rules: [on(EOL, leave()), fallback({ token: TOKENS.url_title, exit: true })],
+  },
+
+  // the line break when the title goes on, taken as part of it
+  // (one char at a time, so it joins the title token around it)
+  title_break: {
+    rules: [
+      match("\n", TOKENS.url_title, leave()),
+      match("\r", TOKENS.url_title, goto("title_break_cr")),
+      fallback(leave()),
+    ],
+  },
+  title_break_cr: {
+    rules: [match("\n", TOKENS.url_title, leave()), fallback(leave())],
+  },
+  // the paragraph ended: the title leaves at the line break, untaken
+  title_end: { rules: [fallback(leave())] },
+  // the last line of the input starts a block, nothing follows it
+  title_eof_end: { rules: [fallback(goto("block_start"))] },
+
+  title_line: title_line_start(0),
+  title_line_1: title_line_start(1),
+  title_line_2: title_line_start(2),
+  title_line_3: title_line_start(3),
+  // indented 4 columns or more: only a blank line ends the paragraph
+  title_blank: title_probe(true, [on(BLANK), on(EOL, ENDS)]),
+  // after 1 to 6 `#` that are not followed by a space, a tab or the line end
+  title_atx: title_probe(true, []),
+  // a backtick fence: its info string may not hold a backtick
+  title_fence: title_probe(true, [on("`"), on(EOL, ENDS)], enter("title_fence_info")),
+  title_fence_info: title_probe(true, [on("`", GOES_ON), on(EOL, ENDS)], {}),
+  // `-`: a list item or a setext underline when a blank follows, else a
+  // run of `-` (a setext underline) or a thematic break
+  title_dash: title_probe(true, [on([...BLANK, ...EOL], ENDS), on("-", enter("title_dash_2"))]),
+  title_dash_2: title_probe(true, [
+    on("-", enter("title_dash_3")),
+    on(BLANK, enter("title_dash_2_blank")),
+    on(EOL, ENDS),
+  ]),
+  title_dash_2_blank: title_probe(true, [on(BLANK), on("-", enter("title_dash_3")), on(EOL, ENDS)]),
+  title_dash_3: title_thematic("-", 3, "title_dash"),
+  // `*`: a list item when text follows its blank, or a thematic break
+  title_star: title_probe(false, [
+    on(BLANK, enter("title_bullet_blank")),
+    on("*", enter("title_star_2")),
+  ]),
+  title_star_2: title_thematic("*", 2, "title_star"),
+  title_star_3: title_thematic("*", 3, "title_star"),
+  title_under: title_thematic("_", 1, "title_under"),
+  title_under_2: title_thematic("_", 2, "title_under"),
+  title_under_3: title_thematic("_", 3, "title_under"),
+  // `+`, `1.` or `1)`: a list item when text follows its blank
+  title_bullet: title_probe(false, [on(BLANK, enter("title_bullet_blank"))]),
+  title_bullet_blank: title_probe(false, [on(BLANK), on(EOL, GOES_ON)], ENDS),
+  // a run of `=` then only blanks
+  title_setext: title_probe(true, [on("="), on(BLANK, enter("title_blank")), on(EOL, ENDS)]),
+  ...HTML_TAGS.states,
+};
 
 const LINE_SUB_RULES = [HARD_BREAK_BACKSLASH, ESCAPE_RULE];
 
@@ -419,43 +670,16 @@ export default define_grammar({
         // current frame and leak the intervening emphasis frames,
         // breaking the reclassifier's style stack.
         match(")", TOKENS.url_link, leave()),
-        on(["\n", "\r\n"], leave()),
+        // a lone cr is a line break too
+        on(EOL, leave()),
         match('"', TOKENS.url_title, enter("title_double")),
         match("'", TOKENS.url_title, enter("title_single")),
         fallback({ token: TOKENS.url }),
       ],
     },
 
-    // -------------------------------------------------------------------
-    // link title. commonmark lets a title run over line breaks as long as
-    // it holds no blank line, so the body takes a line break and ends
-    // only where the paragraph does (a blank line or a line that starts
-    // another block). the end is not taken: link_destination reads the
-    // line break and closes the link there.
-    // -------------------------------------------------------------------
-    title_double: {
-      rules: [
-        on(TITLE_ENDS, leave()),
-        match("\\", TOKENS.url_title, enter("title_escape")),
-        match('"', TOKENS.url_title, leave()),
-        fallback({ token: TOKENS.url_title }),
-      ],
-    },
-
-    title_single: {
-      rules: [
-        on(TITLE_ENDS, leave()),
-        match("\\", TOKENS.url_title, enter("title_escape")),
-        match("'", TOKENS.url_title, leave()),
-        fallback({ token: TOKENS.url_title }),
-      ],
-    },
-
-    // a backslash takes the next char, but never a line break, so a blank
-    // line after it still ends the title
-    title_escape: {
-      rules: [on(["\n", "\r"], leave()), fallback({ token: TOKENS.url_title, exit: true })],
-    },
+    // link titles, and the probe that ends one with its paragraph (above)
+    ...TITLE_STATES,
 
     link_reference_label: {
       rules: [

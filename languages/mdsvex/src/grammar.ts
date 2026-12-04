@@ -34,6 +34,7 @@ import {
 import type { GrammarRule, GrammarState } from "@twinkleplop/core";
 import * as TOKENS from "@twinkleplop/core/tokens";
 import { define_grammar } from "@twinkleplop/core/compile";
+import { raw_grammar as markdown } from "@twinkleplop/markdown";
 import { raw_grammar as svelte } from "@twinkleplop/svelte";
 
 const SVELTE_STATES = [
@@ -126,9 +127,28 @@ const PARAGRAPH_ENDS = [
   "\n{/",
 ];
 
-// a link title runs over a line break until the paragraph ends, and stops
-// before the cr of a crlf so the cr is not part of it
-const TITLE_ENDS = [...PARAGRAPH_ENDS, ...PARAGRAPH_ENDS.map((end) => `\r${end}`)];
+// a link title runs over a line break until its paragraph ends. the title
+// states come from markdown, which ends it where commonmark ends a
+// paragraph; a line that opens an mdsvex block (a directive, a table row
+// or a svelte block tag) ends it here too
+const TITLE_LINE_STARTS: ReadonlySet<string> = new Set([
+  "title_line",
+  "title_line_1",
+  "title_line_2",
+  "title_line_3",
+]);
+const MDSVEX_BLOCK_STARTS = on(["::", "|", "{#", "{:", "{/"], goto("title_end"));
+const title_states: Record<string, GrammarState> = {};
+for (const [name, state] of Object.entries(markdown.states as Record<string, GrammarState>)) {
+  if (!name.startsWith("title_")) continue;
+  title_states[name] = TITLE_LINE_STARTS.has(name)
+    ? { ...state, rules: [MDSVEX_BLOCK_STARTS, ...(state.rules ?? [])] }
+    : state;
+}
+for (const name of TITLE_LINE_STARTS) {
+  if (title_states[name] === undefined)
+    throw new Error(`@twinkleplop/markdown has no state ${name}`);
+}
 const TITLE = [
   match('"', TOKENS.url_title, enter("title_double")),
   match("'", TOKENS.url_title, enter("title_single")),
@@ -704,7 +724,8 @@ export default define_grammar({
 
     link_definition_destination: {
       rules: [
-        on(["\n", "\r\n"], goto("block_start")),
+        // a lone cr is a line break too
+        on(["\n", "\r"], goto("block_start")),
         on(WS),
         ESCAPE_RULE,
         EXPRESSION,
@@ -834,7 +855,8 @@ export default define_grammar({
     link_destination: {
       rules: [
         match(")", TOKENS.url_link, leave()),
-        on(["\n", "\r\n"], leave()),
+        // a lone cr is a line break too
+        on(["\n", "\r"], leave()),
         ESCAPE_RULE,
         EXPRESSION,
         ...TITLE,
@@ -842,33 +864,7 @@ export default define_grammar({
       ],
     },
 
-    // commonmark lets a title run over line breaks as long as it holds no
-    // blank line, so the body takes a line break and ends where the
-    // paragraph does. the end is not taken: the destination state reads
-    // the line break and closes there.
-    title_double: {
-      rules: [
-        on(TITLE_ENDS, leave()),
-        match("\\", TOKENS.url_title, enter("title_escape")),
-        match('"', TOKENS.url_title, leave()),
-        fallback({ token: TOKENS.url_title }),
-      ],
-    },
-
-    title_single: {
-      rules: [
-        on(TITLE_ENDS, leave()),
-        match("\\", TOKENS.url_title, enter("title_escape")),
-        match("'", TOKENS.url_title, leave()),
-        fallback({ token: TOKENS.url_title }),
-      ],
-    },
-
-    // a backslash takes the next char, but never a line break, so a blank
-    // line after it still ends the title
-    title_escape: {
-      rules: [on(["\n", "\r"], leave()), fallback({ token: TOKENS.url_title, exit: true })],
-    },
+    ...title_states,
 
     link_reference_label: {
       rules: [
