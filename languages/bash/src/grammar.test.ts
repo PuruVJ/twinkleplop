@@ -194,7 +194,7 @@ describe("backslash escapes outside quotes", () => {
       ["string_escape", '\\"'],
       ["identifier", "s"],
       ["builtin", "echo"],
-      ["identifier", "done"],
+      ["keyword", "done"],
     ]);
     expect(read("echo it\\'s\necho done").map(([type]) => type)).not.toContain("string");
   });

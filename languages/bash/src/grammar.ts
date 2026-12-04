@@ -298,6 +298,9 @@ export const BOOLEAN_SET = new Set(BOOLEAN_LITERALS);
 
 const WS = on([" ", "\t", "\n", "\r"]);
 const LINE_CONTINUATION = match("\\\n", TOKENS.operator);
+// outside quotes a backslash quotes the next char, so `\"` and `\$` are
+// literal and never open a string or an expansion
+const BACKSLASH = [LINE_CONTINUATION, match("\\", TOKENS.string_escape, enter("unquoted_escape"))];
 const COMMENT = { ...within("#", "\n", TOKENS.comment), seal: true };
 const SINGLE_STRING = within("'", "'", TOKENS.string);
 const ANSI_STRING = within("$'", "'", TOKENS.string, { escape: "\\" });
@@ -378,7 +381,7 @@ const cmd_context_rules = (rest: boolean) => [
         match("#", TOKENS.comment, enter("heredoc_rest_comment")),
       ]
     : [WS, COMMENT, match(["<<", "<<-"], TOKENS.operator, enter("heredoc_delim"))]),
-  LINE_CONTINUATION,
+  ...BACKSLASH,
   ...EXPANSION_ENTRIES,
   ...STRING_OPENERS,
   // (( before ( so arith command opens first.
@@ -457,7 +460,7 @@ export default define_grammar({
       rules: [
         match("))", TOKENS.punctuation, leave()),
         WS,
-        LINE_CONTINUATION,
+        ...BACKSLASH,
         ...EXPANSION_ENTRIES,
         ...STRING_OPENERS,
         // `(` for grouping inside arithmetic; recurse the same state.
@@ -491,7 +494,7 @@ export default define_grammar({
       rules: [
         match(")", TOKENS.punctuation, leave()),
         WS,
-        LINE_CONTINUATION,
+        ...BACKSLASH,
         ...EXPANSION_ENTRIES,
         ...STRING_OPENERS,
         match("(", TOKENS.punctuation, enter("arith_group")),
@@ -514,7 +517,7 @@ export default define_grammar({
       rules: [
         keyword(["]]"], leave()),
         WS,
-        LINE_CONTINUATION,
+        ...BACKSLASH,
         ...EXPANSION_ENTRIES,
         ...STRING_OPENERS,
         // `=~` regex match (rhs tokenized as plain words — limitation).
@@ -753,6 +756,11 @@ export default define_grammar({
       rules: [on("\n", leave()), fallback({ token: TOKENS.string })],
     },
 
+    // the one char after an unquoted `\`, joined to it as one escape
+    unquoted_escape: {
+      rules: [fallback({ token: TOKENS.string_escape, exit: true })],
+    },
+
     // ===================================================================
     // param_exp — inside ${...}.
     // ===================================================================
@@ -760,7 +768,7 @@ export default define_grammar({
       rules: [
         match("}", TOKENS.punctuation, leave()),
         WS,
-        LINE_CONTINUATION,
+        ...BACKSLASH,
         // nested expansions on rhs.
         ...EXPANSION_ENTRIES,
         ...STRING_OPENERS,

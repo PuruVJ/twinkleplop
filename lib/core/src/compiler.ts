@@ -168,17 +168,15 @@ function preprocess_grammar(grammar: Grammar): Grammar {
           exit: true,
         });
 
+        // a single-line form ends at the line break without taking it, so the
+        // parent state reads the break and the next line starts fresh
+        if (rule.match_within.multiline === false) {
+          content_rules.push({ match: "\n", exit: true });
+        }
+
         // add default rule to consume any other character, 0xffff covers utf-16 surrogate halves
-        // when multiline is false, exclude \n (charCode 10) so strings don't span lines
-        const content_range: [number, number] | [number, number][] =
-          rule.match_within.multiline === false
-            ? [
-                [0, 9],
-                [11, 0xffff],
-              ]
-            : [0, 0xffff];
         content_rules.push({
-          range: content_range,
+          range: [0, 0xffff],
           token: rule.token,
         });
 

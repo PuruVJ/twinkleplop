@@ -734,8 +734,7 @@ describe("C2: match_within multiline property", () => {
     // Behavior is identical — multiline flag has no effect
     expect(tokens2).toEqual(tokens);
 
-    // DESIRED (after fix implementing A2):
-    // multiline: false → string ends at \n; multiline: true (or omitted) → spans newlines
+    // multiline: false ends the string at \n, see "match_within: multiline false"
   });
 });
 

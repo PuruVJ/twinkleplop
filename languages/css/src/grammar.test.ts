@@ -84,5 +84,6 @@ describe("strings end at the line break", () => {
 
   it("a hex escape takes one trailing line break with it", () => {
     expect(string_text("a { content: '\\41\ny'; }")).toBe("'\\41\ny'");
+    expect(string_text("a { content: '\\41\r\ny'; }")).toBe("'\\41\r\ny'");
   });
 });
