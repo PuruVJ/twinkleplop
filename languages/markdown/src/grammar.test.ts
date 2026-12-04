@@ -199,3 +199,134 @@ describe("link titles end where the paragraph ends", () => {
     expect(titles(input)).toEqual(['"t\\']);
   });
 });
+
+// commonmark 0.31.2: the lines that can interrupt a paragraph, so they end a
+// title that runs over a line break, and lines that look close but do not
+const PARAGRAPH_ENDERS = [
+  "",
+  "   ",
+  "\t ",
+  "# h",
+  "###### h",
+  "#",
+  "##\th",
+  "   # h",
+  ">",
+  " > q",
+  "```",
+  "````js",
+  "~~~",
+  "~~~ a`b",
+  "---",
+  "- - -",
+  "--- ",
+  "***",
+  "* * *",
+  "___",
+  "_ _ _",
+  "- item",
+  "-",
+  "--",
+  "--  ",
+  "=",
+  "===",
+  "== ",
+  "+ item",
+  "* item",
+  "* *",
+  "* * x",
+  "1. item",
+  "1) item",
+  "01. item",
+  "01.  #",
+  "000000001.\titem",
+  "<div>",
+  "<DIV>",
+  "<dIv class=x>",
+  "</div>",
+  "<div",
+  "<hr/>",
+  "<h1>",
+  "<Search />",
+  "<script>",
+  "<PRE",
+  "<textarea rows=2>",
+  "<!-- c",
+  "<?php",
+  "<!DOCTYPE html>",
+  "<![CDATA[x",
+  "   <div>",
+];
+
+const PARAGRAPH_GOES_ON = [
+  "text",
+  "#foo",
+  "#######",
+  "    # h",
+  "\t# h",
+  "  \t> q",
+  "---x",
+  "-x",
+  "--x",
+  "-- x",
+  "*",
+  "*  ",
+  "**",
+  "*x",
+  "_ _",
+  "+",
+  "+ ",
+  "+x",
+  "2. item",
+  "1.",
+  "1. ",
+  "1.x",
+  "10. item",
+  "0000000001. item",
+  "=x",
+  "= =",
+  "```a`b",
+  "<span>",
+  "</span>",
+  "<a href=x>",
+  "<divx>",
+  "<div-x>",
+  "</pre>",
+  "<pre/>",
+  "<!",
+  "<!1",
+  "<",
+];
+
+describe("a title ends where commonmark ends its paragraph", () => {
+  const titles = (input: string) =>
+    get_tokens(input)
+      .filter((t) => t.type === "url_title")
+      .map((t) => t.match);
+
+  for (const eol of ["\n", "\r\n", "\r"]) {
+    for (const after of ["", `${eol}more`]) {
+      it.each(PARAGRAPH_ENDERS)(`%j ends it (${JSON.stringify(eol + "…" + after)})`, (line) => {
+        expect(titles(`[a](/u "t${eol}${line}${after}`)).toEqual(['"t']);
+      });
+      it.each(PARAGRAPH_GOES_ON)(
+        `%j does not end it (${JSON.stringify(eol + "…" + after)})`,
+        (line) => {
+          expect(titles(`[a](/u "t${eol}${line}${after}`)).toEqual([`"t${eol}${line}${after}`]);
+        },
+      );
+    }
+  }
+
+  it.each(PARAGRAPH_ENDERS.filter((line) => line.trim() !== ""))(
+    "the line after the title reads as it does alone: %j",
+    (line) => {
+      const input = `[a](/u "t\n${line}`;
+      expect(
+        get_tokens(input)
+          .filter((t) => t.start > 8)
+          .map((t) => [t.type, t.match]),
+      ).toEqual(get_tokens(line).map((t) => [t.type, t.match]));
+    },
+  );
+});

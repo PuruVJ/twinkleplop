@@ -381,4 +381,43 @@ describe("quotes end where they should", () => {
       expect(from(input, input.length - next.length)).toEqual(pairs(next));
     }
   });
+
+  // commonmark 0.31.2 paragraph interrupters, and the mdsvex blocks
+  it.each([
+    ["   "],
+    ["# h"],
+    ["   > q"],
+    ["~~~"],
+    ["---"],
+    ["* * *"],
+    ["- item"],
+    ["-"],
+    ["==="],
+    ["1. item"],
+    ["1) item"],
+    ["<div>"],
+    ["</Section>"],
+    ["<!-- c"],
+    ["::note"],
+    ["| a |"],
+    ["{#if a}"],
+    ["{/if}"],
+  ])("a title ends before %j", (line) => {
+    for (const head of ["[a](/u ", "[a]: /u "]) {
+      for (const eol of ["\n", "\r\n", "\r"]) {
+        expect(titles(`${head}"t${eol}${line}${eol}more`)).toEqual(['"t']);
+      }
+    }
+  });
+
+  it.each([["---x"], ["2. item"], ["1."], ["* "], ["<span>"], ["    # h"]])(
+    "a title goes on over %j",
+    (line) => {
+      for (const head of ["[a](/u ", "[a]: /u "]) {
+        for (const eol of ["\n", "\r\n", "\r"]) {
+          expect(titles(`${head}"t${eol}${line}`)).toEqual([`"t${eol}${line}`]);
+        }
+      }
+    },
+  );
 });
