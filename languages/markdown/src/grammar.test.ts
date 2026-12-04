@@ -162,3 +162,40 @@ describe("fidelity", () => {
     ]);
   });
 });
+
+describe("link titles end where the paragraph ends", () => {
+  const titles = (input: string) =>
+    get_tokens(input)
+      .filter((t) => t.type === "url_title")
+      .map((t) => t.match);
+  // positions differ between the two inputs, so compare type and text
+  const from = (input: string, cut: number) =>
+    get_tokens(input)
+      .filter((t) => t.start >= cut)
+      .map((t) => [t.type, t.match]);
+
+  it("a title may run over a line break and the link still closes", () => {
+    for (const quote of ['"', "'"]) {
+      const input = `[a](/u ${quote}t\nx${quote}) after`;
+      expect(titles(input)).toEqual([`${quote}t\nx${quote}`]);
+      const close = input.indexOf(")");
+      expect(get_tokens(input).find((t) => t.start === close)?.type).toBe("url_link");
+      expect(from(input, close + 1)).toEqual([]);
+    }
+  });
+
+  it.each([["\n\n"], ["\r\n\r\n"], ["\n"]])(
+    "an unclosed title stops at the paragraph end (%j)",
+    (gap) => {
+      const next = gap === "\n" ? "# heading *b*" : "next *b*";
+      const input = `[a](/u "t\nx${gap}${next}`;
+      expect(titles(input)).toEqual(['"t\nx']);
+      expect(from(input, input.length - next.length)).toEqual(from(next, 0));
+    },
+  );
+
+  it("an escape before a blank line does not carry the title over it", () => {
+    const input = '[a](/u "t\\\n\nnext *b*';
+    expect(titles(input)).toEqual(['"t\\']);
+  });
+});

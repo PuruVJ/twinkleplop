@@ -340,3 +340,45 @@ describe("stack balance", () => {
     ]);
   });
 });
+
+describe("quotes end where they should", () => {
+  // positions differ between the two inputs, so compare type and text
+  const from = (input: string, cut: number) =>
+    get_tokens(input)
+      .filter((token) => token.start >= cut)
+      .map((token) => [token.type, token.match]);
+  const titles = (input: string) =>
+    get_tokens(input)
+      .filter((token) => token.type === "url_title")
+      .map((token) => token.match);
+
+  it.each([
+    ["<p>{'oops", "}</p>"],
+    ['<p>{"oops', "}</p>"],
+    ["<button onclick={() => f('oops", ")}>x</button>"],
+    ["{#if a === 'oops", "}x{/if}"],
+  ])("an unclosed string in %j ends at the line break, not the expression", (first, second) => {
+    const quote = first.includes('"') ? '"' : "'";
+    for (const eol of ["\n", "\r\n"]) {
+      const rest = `${eol}${second}\n<p>hi</p>`;
+      const open = `${first}${rest}`;
+      const closed = `${first}${quote}${rest}`;
+      expect(from(open, first.length)).toEqual(from(closed, first.length + 1));
+    }
+  });
+
+  it.each([["[a](/u "], ["[a]: /u "]])("a title after %j may run over a line break", (head) => {
+    for (const quote of ['"', "'"]) {
+      expect(titles(`${head}${quote}t\nx${quote} after`)).toEqual([`${quote}t\nx${quote}`]);
+    }
+  });
+
+  it.each([["\n\n"], ["\r\n\r\n"]])("an unclosed title stops at a blank line (%j)", (gap) => {
+    for (const head of ["[a](/u ", "[a]: /u "]) {
+      const next = "next _b_";
+      const input = `${head}"t\nx${gap}${next}`;
+      expect(titles(input)).toEqual(['"t\nx']);
+      expect(from(input, input.length - next.length)).toEqual(pairs(next));
+    }
+  });
+});
