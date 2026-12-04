@@ -306,6 +306,62 @@ describe("match_within: non-ascii content", () => {
   });
 });
 
+describe("match_within: multiline false", () => {
+  const grammar: Grammar = {
+    name: "match-within-single-line",
+    states: {
+      main: {
+        rules: [
+          {
+            match_within: { start: '"', end: '"', escape: "\\", multiline: false },
+            token: "string",
+          },
+          { range: ["a", "z"], token: "word" },
+        ],
+      },
+    },
+  };
+  const compiled = compile(grammar);
+
+  test("an unclosed string ends at the line break and the next line starts fresh", () => {
+    const src = '"hello\nworld "x"';
+    expect(token_values(tokenize(src, compiled), src)).toEqual([
+      { type: "string", value: '"hello' },
+      { type: "word", value: "world" },
+      { type: "string", value: '"x"' },
+    ]);
+  });
+
+  test("an escaped line break keeps the string open", () => {
+    const src = '"a\\\nb" c';
+    expect(token_values(tokenize(src, compiled), src)).toEqual([
+      { type: "string", value: '"a\\\nb"' },
+      { type: "word", value: "c" },
+    ]);
+  });
+
+  test("multiline true and the default still cross lines", () => {
+    for (const multiline of [true, undefined]) {
+      const spanning = compile({
+        name: "match-within-multi-line",
+        states: {
+          main: {
+            rules: [
+              { match_within: { start: '"', end: '"', multiline }, token: "string" },
+              { range: ["a", "z"], token: "word" },
+            ],
+          },
+        },
+      });
+      const src = '"a\nb" c';
+      expect(token_values(tokenize(src, spanning), src)).toEqual([
+        { type: "string", value: '"a\nb"' },
+        { type: "word", value: "c" },
+      ]);
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // M3 — "No token → no advance" claim in grammar.md is wrong
 // ---------------------------------------------------------------------------

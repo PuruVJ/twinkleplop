@@ -162,3 +162,13 @@ describe("fidelity", () => {
     ]);
   });
 });
+
+describe("link titles end at the line break", () => {
+  it("an unclosed title does not run into the next line", () => {
+    const input = '[a](http://x "title\nnext line';
+    const nl = input.indexOf("\n");
+    const titles = get_tokens(input).filter((t) => t.type === "url_title");
+    expect(titles.map((t) => t.match)).toEqual(['"title']);
+    expect(titles.every((t) => t.end <= nl)).toBe(true);
+  });
+});

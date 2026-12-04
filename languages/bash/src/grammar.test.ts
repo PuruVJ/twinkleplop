@@ -180,3 +180,39 @@ describe("heredocs", () => {
     ]);
   });
 });
+
+describe("backslash escapes outside quotes", () => {
+  const read = (input: string) =>
+    get_tokens(input)
+      .map((t) => [t.type, input.slice(t.start, t.end)])
+      .filter(([, text]) => text.trim());
+
+  it("an escaped quote does not open a string", () => {
+    expect(read('echo it\\"s\necho done')).toEqual([
+      ["builtin", "echo"],
+      ["identifier", "it"],
+      ["string_escape", '\\"'],
+      ["identifier", "s"],
+      ["builtin", "echo"],
+      ["identifier", "done"],
+    ]);
+    expect(read("echo it\\'s\necho done").map(([type]) => type)).not.toContain("string");
+  });
+
+  it("an escaped dollar is not a variable", () => {
+    expect(read("echo \\$HOME")).toEqual([
+      ["builtin", "echo"],
+      ["string_escape", "\\$"],
+      ["identifier", "HOME"],
+    ]);
+  });
+
+  it("a backslash before the line break is still a line continuation", () => {
+    expect(read("echo a \\\nb")).toEqual([
+      ["builtin", "echo"],
+      ["identifier", "a"],
+      ["operator", "\\\n"],
+      ["identifier", "b"],
+    ]);
+  });
+});

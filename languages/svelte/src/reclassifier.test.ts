@@ -208,3 +208,15 @@ describe("Svelte language — full component", () => {
     expect(types.has("property")).toBe(true);
   });
 });
+
+describe("Svelte language — script strings end at the line break", () => {
+  it("an unclosed string in a script does not color the next line", () => {
+    const src = "<script>\nconst a = 'oops;\nconst b = 1;\n</script>";
+    const tokens = enrich(src);
+    expect(tokens.filter((t) => t.type === "string").map((t) => t.value)).toEqual(["'oops;"]);
+    expect(tokens.filter((t) => t.value === "const").map((t) => t.type)).toEqual([
+      "keyword",
+      "keyword",
+    ]);
+  });
+});
