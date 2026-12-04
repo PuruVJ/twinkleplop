@@ -277,6 +277,9 @@ const WS = on([" ", "\t", "\n", "\r", "\f"]);
 const LINE_COMMENT = { ...within("#", "\n", TOKENS.comment), seal: true };
 // ends a single-quoted string body at a raw line break, without taking it
 const LINE_END = on(["\n", "\r"], leave());
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 const BACKSLASH_CONTINUATION = match("\\", TOKENS.operator);
 
 // entry rules for all string / f-string / t-string prefix combinations.
@@ -581,12 +584,18 @@ export default define_grammar({
         match("N", TOKENS.string_escape, goto("esc_named_open")),
         match(range([["0", "7"]]), TOKENS.string_escape, goto("esc_oct_d2")),
         match("\r", TOKENS.string_escape, goto("esc_cr")),
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
         fallback({ token: TOKENS.string_escape, exit: true }),
       ],
     },
 
     esc_cr: {
       rules: [match("\n", TOKENS.string_escape, leave()), fallback(leave())],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     // \xNN — hex byte escape, up to 2 hex digits.

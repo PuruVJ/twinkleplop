@@ -120,6 +120,9 @@ const COMMENT = { ...within("#", "\n", TOKENS.comment, { multiline: false }), se
 // Single-line strings and keys end at a raw line break (LINE_END, or
 // `multiline: false` on within()) so an unclosed quote cannot swallow the file.
 const LINE_END = on(["\n", "\r"], leave());
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 const BASIC_STRING = match('"', TOKENS.string, enter("basic_string_body"));
 const LITERAL_STRING = within("'", "'", TOKENS.string, { multiline: false });
 const ML_BASIC_STRING = match('"""', TOKENS.string, enter("ml_basic_string_body"));
@@ -629,7 +632,16 @@ export default define_grammar({
     // single-line basic strings have no line continuation, so a `\` before
     // the break leaves it for the body, which ends the string there
     esc_simple_line: {
-      rules: [LINE_END, fallback({ token: TOKENS.string_escape, exit: true })],
+      rules: [
+        LINE_END,
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
+        fallback({ token: TOKENS.string_escape, exit: true }),
+      ],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     esc_u4_d1: {

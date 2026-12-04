@@ -301,6 +301,8 @@ const LINE_CONTINUATION = match(["\\\r\n", "\\\n"], TOKENS.operator);
 // outside quotes a backslash quotes the next char, so `\"` and `\$` are
 // literal and never open a string or an expansion
 const BACKSLASH = [LINE_CONTINUATION, match("\\", TOKENS.string_escape, enter("unquoted_escape"))];
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 const COMMENT = { ...within("#", "\n", TOKENS.comment), seal: true };
 const SINGLE_STRING = within("'", "'", TOKENS.string);
 const ANSI_STRING = within("$'", "'", TOKENS.string, { escape: "\\" });
@@ -756,9 +758,16 @@ export default define_grammar({
       rules: [on("\n", leave()), fallback({ token: TOKENS.string })],
     },
 
-    // the one char after an unquoted `\`, joined to it as one escape
+    // the one char after an unquoted `\`, joined to it as one escape. an
+    // astral char is one char, so its low surrogate is taken too
     unquoted_escape: {
-      rules: [fallback({ token: TOKENS.string_escape, exit: true })],
+      rules: [
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("unquoted_escape_low")),
+        fallback({ token: TOKENS.string_escape, exit: true }),
+      ],
+    },
+    unquoted_escape_low: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     // ===================================================================

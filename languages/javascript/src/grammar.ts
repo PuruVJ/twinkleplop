@@ -231,6 +231,10 @@ export const js_comments = [SINGLE_LINE_COMMENT, MULTI_LINE_COMMENT];
 export const js_strings = [STRING_DOUBLE, STRING_SINGLE, TEMPLATE_LITERAL];
 export const js_whitespace = [on([" ", "\t", "\n", "\r"])];
 
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
+
 // a leading dot number like .5, longer than the member access dot so it wins
 const DOT_DIGIT = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => `.${d}`);
 
@@ -877,6 +881,7 @@ export default define_grammar({
     esc_simple: {
       rules: [
         match("\r", TOKENS.string_escape, goto("esc_cr")),
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
         fallback({ token: TOKENS.string_escape, exit: true }),
       ],
     },
@@ -884,6 +889,11 @@ export default define_grammar({
     // take the lf of a crlf so a line continuation reads the same in crlf and lf files
     esc_cr: {
       rules: [match("\n", TOKENS.string_escape, leave()), fallback(leave())],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     esc_hex_d1: {

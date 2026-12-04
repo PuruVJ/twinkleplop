@@ -209,6 +209,9 @@ const DOT_FLOAT_STARTS = [".0", ".1", ".2", ".3", ".4", ".5", ".6", ".7", ".8", 
 const WHITESPACE = on([" ", "\t", "\n", "\r"]);
 // pops at a raw line break without taking it
 const LINE_END = on(["\n", "\r"], leave());
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 
 // note: we deliberately do NOT use `within()` for comments, strings, or
 // runes. the within() helper expands into a content state whose default
@@ -378,10 +381,16 @@ export default define_grammar({
         match(range([["0", "7"]]), TOKENS.string_escape, goto("esc_oct_d2")),
         // go has no line continuation, the body ends the string at the break
         LINE_END,
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
         // simple 1-char escape (\n, \t, \\, \", \', \a, \b, \f, \r,
         // \v, and unrecognized \z etc.).
         fallback({ token: TOKENS.string_escape, exit: true }),
       ],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     // \xNN — exactly 2 hex digits.

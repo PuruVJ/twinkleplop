@@ -40,6 +40,9 @@ const ESCAPE_WHITESPACE = [
   match([" ", "\t", "\n", "\f"], TOKENS.string_escape, leave()),
   match("\r", TOKENS.string_escape, goto("esc_cr")),
 ];
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 
 const ID_SELECTOR = match("#", TOKENS.selector_id, enter("id_selector"));
 const CLASS_SELECTOR = match(".", TOKENS.selector_class, enter("class_selector"));
@@ -522,12 +525,18 @@ export default define_grammar({
       rules: [
         match(HEX, TOKENS.string_escape, goto("esc_hex_d2")),
         match("\r", TOKENS.string_escape, goto("esc_cr")),
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
         fallback({ token: TOKENS.string_escape, exit: true }),
       ],
     },
 
     esc_cr: {
       rules: [match("\n", TOKENS.string_escape, leave()), fallback(leave())],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     // Each hex_dN state: accept one more hex digit (up to 6 total), a

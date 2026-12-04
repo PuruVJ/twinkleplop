@@ -13,7 +13,18 @@
 //   - Leading zeros on numbers (e.g. 007) are tokenized without error,
 //     even though they are invalid JSON. A tokenizer is not a validator.
 
-import { DIGIT, HEX, enter, fallback, goto, keyword, leave, match, on } from "@twinkleplop/core";
+import {
+  DIGIT,
+  HEX,
+  enter,
+  fallback,
+  goto,
+  keyword,
+  leave,
+  match,
+  on,
+  range,
+} from "@twinkleplop/core";
 
 import * as TOKENS from "@twinkleplop/core/tokens";
 import { define_grammar } from "@twinkleplop/core/compile";
@@ -24,6 +35,10 @@ import { define_grammar } from "@twinkleplop/core/compile";
 // JSON allows whitespace between any two tokens.
 // ---------------------------------------------------------------------------
 const WHITESPACE = on([" ", "\t", "\n", "\r"]);
+
+// the two utf-16 halves of an astral char
+const HIGH_SURROGATE = range([[0xd800, 0xdbff]]);
+const LOW_SURROGATE = range([[0xdc00, 0xdfff]]);
 
 export default define_grammar({
   name: "json",
@@ -173,6 +188,7 @@ export default define_grammar({
       rules: [
         match("u", TOKENS.string_escape, goto("esc_u4_d1")),
         match("\r", TOKENS.string_escape, goto("esc_cr")),
+        match(HIGH_SURROGATE, TOKENS.string_escape, goto("esc_low_surrogate")),
         // this escapes a line break too, so the string carries on (as in jsonc)
         fallback({ token: TOKENS.string_escape, exit: true }),
       ],
@@ -181,6 +197,11 @@ export default define_grammar({
     // take the lf of a crlf so crlf and lf files tokenize alike
     esc_cr: {
       rules: [match("\n", TOKENS.string_escape, leave()), fallback(leave())],
+    },
+
+    // an escaped astral char is one char, so its low surrogate is taken too
+    esc_low_surrogate: {
+      rules: [match(LOW_SURROGATE, TOKENS.string_escape, leave()), fallback(leave())],
     },
 
     // \uNNNN — exactly 4 hex digits. fallback(leave()) unwinds on a
