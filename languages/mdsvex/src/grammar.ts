@@ -23,7 +23,8 @@
 //   text after the label or arguments of a block directive does not make it a paragraph
 //   reference links are not checked against definitions
 //   `pre` and `textarea` content is read as markdown
-//   a fence in a block quote keeps the `>` markers in its code
+//   a fence in a block quote keeps the `>` markers in its code, and one after a list marker in a
+//   block quote does not end with the quote
 //   an unclosed `{` or tag runs on where pfm makes it text
 
 import {
@@ -124,6 +125,15 @@ const MARKDOWN_STATES = [
   "title_line_start",
   "title_line_start_q",
 ];
+
+// a backtick run at a line start whose line has another backtick opens a code
+// span or is text, as in markdown, since inline code spans here are one or
+// two backticks
+const fence_text_states = borrow(markdown, "@twinkleplop/markdown", [
+  "fence_text",
+  "fence_text_plain",
+  ...[6, 5, 4, 3].flatMap((n) => [`fence_text_${n}`, `fence_span_${n}`, `fence_span_body_${n}`]),
+]);
 
 // a svelte block, a directive or a script or style tag at a line start ends
 // the paragraph here, so the title too, as the markdown blocks do
@@ -653,35 +663,103 @@ function body_rules(token: string, options: BodyOptions): GrammarRule[] {
   return rules;
 }
 
-// a fence closes on at least as many backticks, so each length gets its own body
-function fence_states(count: number): Record<string, GrammarState> {
+// the first states of a line. a `>` moves to block_start_q and a line break
+// back
+function block_rules(quoted: boolean): GrammarState["rules"] {
+  return [
+    quoted ? on(["\n", "\r"], goto("block_start")) : on(["\n", "\r"]),
+    on("```", goto(`fence_open${quoted ? "_q" : ""}`)),
+    match(
+      HASHES.flatMap((hashes) => [`${hashes} `, `${hashes}\t`]),
+      TOKENS.heading_marker,
+      goto("heading_start"),
+    ),
+    match(
+      HASHES.map((hashes) => `${hashes}\n`),
+      TOKENS.heading_marker,
+    ),
+    on(["---", "***", "___"], enter("thematic_break_probe")),
+    match(">", TOKENS.blockquote_marker, goto("block_start_q")),
+    match(["- ", "* ", "+ "], TOKENS.list_marker, goto("list_item_start")),
+    on(DIGIT, enter("ordered_probe")),
+    on(COLONS, enter("directive_line_probe")),
+    on("|", enter("table_probe")),
+    on("[", enter("definition_probe")),
+    on(WS),
+    fallback(goto("inline_content")),
+  ];
+}
+
+// a fence opens when its info string has no backtick, otherwise the run is
+// paragraph text. the probes read past the run and then the info string to
+// the line break
+function fence_open_states(quoted: boolean): Record<string, GrammarState> {
+  const q = quoted ? "_q" : "";
+  const fence = goto(`fence_open_run${q}`);
   return {
-    [`fence_info_${count}`]: {
-      rules: [on("\n", goto(`fence_body_${count}`)), fallback({ token: TOKENS.code_language })],
+    [`fence_open${q}`]: {
+      mode: "probe",
+      fallback: `fence_open_run${q}`,
+      rules: [on("`"), on(EOL, fence), fallback(goto(`fence_open_info${q}`))],
     },
-    [`fence_body_${count}`]: {
+    [`fence_open_info${q}`]: {
+      mode: "probe",
+      fallback: `fence_open_run${q}`,
+      rules: [on("`", goto("fence_text")), on(EOL, fence)],
+    },
+    [`fence_open_run${q}`]: {
+      rules: FENCE_COUNTS.map((count) =>
+        match("`".repeat(count), TOKENS.code_fence, goto(`fence_info_${count}${q}`)),
+      ),
+    },
+  };
+}
+
+// a fence closes on at least as many backticks, so each length gets its own
+// body. a fence in a block quote (`quoted`) goes on at a line with a `>` after
+// at most 3 spaces, a line without one ends the quote and the fence with it,
+// and is read again as a new line. a line of 4 or more spaces would be
+// indented code, which mdsvex does not read, so it stays in the fence
+function fence_states(count: number, quoted: boolean): Record<string, GrammarState> {
+  const name = (part: string) => `fence_${part}_${count}${quoted ? "_q" : ""}`;
+  const states: Record<string, GrammarState> = {
+    [name("info")]: {
+      rules: [on("\n", goto(name("body"))), fallback({ token: TOKENS.code_language })],
+    },
+    [name("body")]: {
       rules: [
-        match("\n", TOKENS.raw_code_block, goto(`fence_line_${count}`)),
+        match("\n", TOKENS.raw_code_block, goto(name(quoted ? "quote" : "line"))),
         fallback({ token: TOKENS.raw_code_block }),
       ],
     },
-    [`fence_line_${count}`]: {
+    [name("line")]: {
       rules: [
         match([" ", "\t", ">"], TOKENS.raw_code_block),
-        on("`".repeat(count), enter(`fence_probe_${count}`)),
-        fallback(goto(`fence_body_${count}`)),
+        on("`".repeat(count), enter(name("probe"))),
+        fallback(goto(name("body"))),
       ],
     },
-    [`fence_probe_${count}`]: {
+    [name("probe")]: {
       mode: "probe",
       fallback: "fence_close",
       rules: [
         on(["`", " ", "\t", "\r"]),
         on("\n", goto("fence_close")),
-        fallback(goto(`fence_body_${count}`)),
+        fallback(goto(name("body"))),
       ],
     },
   };
+  if (quoted) {
+    states[name("quote")] = {
+      rules: [
+        match(["    ", "\t"], TOKENS.raw_code_block, goto(name("body"))),
+        on(" "),
+        match(">", TOKENS.raw_code_block, goto(name("line"))),
+        fallback(goto("block_start")),
+      ],
+    };
+  }
+  return states;
 }
 
 function code_states(count: number): Record<string, GrammarState> {
@@ -777,33 +855,10 @@ export default define_grammar({
       ],
     },
 
-    // a quote or list marker stays here so the rest of the line may start any block
-    block_start: {
-      rules: [
-        on(["\n", "\r"]),
-        ...FENCE_COUNTS.map((count) =>
-          match("`".repeat(count), TOKENS.code_fence, goto(`fence_info_${count}`)),
-        ),
-        match(
-          HASHES.flatMap((hashes) => [`${hashes} `, `${hashes}\t`]),
-          TOKENS.heading_marker,
-          goto("heading_start"),
-        ),
-        match(
-          HASHES.map((hashes) => `${hashes}\n`),
-          TOKENS.heading_marker,
-        ),
-        on(["---", "***", "___"], enter("thematic_break_probe")),
-        match(">", TOKENS.blockquote_marker),
-        match(["- ", "* ", "+ "], TOKENS.list_marker, goto("list_item_start")),
-        on(DIGIT, enter("ordered_probe")),
-        on(COLONS, enter("directive_line_probe")),
-        on("|", enter("table_probe")),
-        on("[", enter("definition_probe")),
-        on(WS),
-        fallback(goto("inline_content")),
-      ],
-    },
+    // a list marker stays here so the rest of the line may start any block, a
+    // quote marker moves to the quoted copy, whose fences end with the quote
+    block_start: { rules: block_rules(false) },
+    block_start_q: { rules: block_rules(true) },
 
     // a lone cr is no line break here, so a heading runs on over it as one
     // line, where a real parser starts a new line. a heading line with a lone
@@ -1277,7 +1332,13 @@ export default define_grammar({
       ],
     },
 
-    ...Object.assign({}, ...FENCE_COUNTS.map(fence_states)),
+    ...Object.assign(
+      {},
+      ...FENCE_COUNTS.flatMap((count) => [fence_states(count, false), fence_states(count, true)]),
+    ),
+    ...fence_open_states(false),
+    ...fence_open_states(true),
+    ...fence_text_states,
 
     fence_close: {
       rules: [

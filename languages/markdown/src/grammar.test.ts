@@ -858,3 +858,31 @@ describe("a fence in a block quote ends with the quote (#223)", () => {
     expect(fence_lines(input)).toEqual(lines);
   });
 });
+
+// the fence probes read ahead to the end of a line at most, so doubling the
+// lines doubles the reads, where reading on past the line would square them
+describe("fence look-ahead stays linear", () => {
+  const reads = (input: string) => {
+    let count = 0;
+    class Counted extends String {
+      charCodeAt(at: number) {
+        count++;
+        return super.charCodeAt(at);
+      }
+    }
+    language(new Counted(input) as string);
+    return count;
+  };
+  it.each([
+    ["```a `\n"],
+    ["``` a ``` b\n"],
+    ["```js\n   ``` x\n"],
+    ["> ```\n> x\n"],
+    ["> ```\n"],
+    ["```` x\n```\n"],
+    [`\`\`\`${"x ".repeat(40)}\n`],
+  ])("%j", (unit) => {
+    const [r1, r2, r4] = [200, 400, 800].map((n) => reads(unit.repeat(n)));
+    expect((r4 - r2) / (r2 - r1)).toBeLessThan(2.5);
+  });
+});

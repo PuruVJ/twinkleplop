@@ -61,7 +61,13 @@
 //   - a link destination does not run over a line break, so a title on the
 //     line after it is paragraph text.
 //   - code span only recognises single backticks. multi-backtick runs like
-//     ``` ``foo `bar` baz`` ``` fall back to normal inline parsing.
+//     ``` ``foo `bar` baz`` ``` fall back to normal inline parsing, but for
+//     a run of 3 or more at a line start that closes on its line. no code
+//     span runs over a line break.
+//   - a fence after a list marker is not recognised, and a fence in a list
+//     item does not end with the item. a fence in a block quote ends with the
+//     quote, its `>` markers are code, and one in a nested quote ends only
+//     when the line has no `>`.
 //   - angle-bracket raw html (`<div>`) is tokenized as autolink. no structural
 //     distinction between `<http://x>` and `<div>`.
 //   - leading-indent-1-3-space variants of block markers are not recognised
@@ -600,6 +606,205 @@ function inline_states(prefix: Prefix): Record<string, GrammarState> {
   return states;
 }
 
+// the first states of a line. ordering matters, longer and more specific
+// block prefixes come first. a `>` marker moves to the quoted copy
+// (block_start_q), whose fences end with the quote, and a line break moves
+// back
+function block_rules(quoted: boolean): GrammarState["rules"] {
+  const q = quoted ? "_q" : "";
+  return [
+    // blank lines / line endings consumed without emitting.
+    quoted ? on(["\n", "\r"], goto("block_start")) : on(["\n", "\r"]),
+
+    // indented code block: exactly 4 leading spaces (or tab).
+    match(["    ", "\t"], TOKENS.code_block, goto("indented_code")),
+
+    // fenced code blocks. backtick and tilde fences are separate states so
+    // the close must match the open character. a backtick fence is read
+    // ahead for a backtick in its info string
+    on("```", goto(`fence_open_btick${q}`)),
+    ...FENCE_LENGTHS.map((count) =>
+      match(
+        "~".repeat(count),
+        TOKENS.code_fence,
+        goto(`fence_${quoted ? "info_q" : "info"}_tilde_${count}`),
+      ),
+    ),
+
+    // atx heading markers — 1 to 6 hashes followed by space/eol.
+    match(
+      ["######", "#####", "####", "###", "##", "#"],
+      TOKENS.heading_marker,
+      goto("heading_space"),
+    ),
+
+    // thematic break: ---, ***, ___. three or more chars.
+    match(["---", "***", "___"], TOKENS.hr, goto("thematic_break_tail")),
+
+    // blockquote marker. `> > foo` reads two markers, then the inner content
+    // is dispatched as a fresh line.
+    match(">", TOKENS.blockquote_marker, goto("block_start_q")),
+
+    // bullet list marker. `- `, `* `, `+ ` (marker + space).
+    match(["- ", "* ", "+ "], TOKENS.list_marker, goto("list_body_probe")),
+
+    // leading whitespace (1-3 spaces or a tab) — consume without
+    // emitting so the block dispatch continues correctly for
+    // indented lists and compositions like `> # heading`.
+    on([" ", "\t"]),
+
+    // fallback: anything else on this line is a paragraph.
+    fallback(goto("inline_content")),
+  ];
+}
+
+// a fence closes on a run at least as long as the one that opened it, so
+// each length gets its own states (6 stands for 6 or more)
+const FENCE_LENGTHS = [6, 5, 4, 3];
+
+// a fence of `char` (`kind` names it), `quoted` when it opened in a block
+// quote. the info string runs to the line break, the body to the closing
+// fence: at most 3 spaces, a run of the char as long as the opening one or
+// longer, and only spaces or tabs after it. a run with other text after it
+// is code.
+//
+// a line of the body starts in the length's own state (fence_home), which
+// enters the shared fence_body for the rest of the line, or the shared
+// close probe, so the stack holds the length. a quoted fence line starts
+// with a `>` after at most 3 spaces (fence_home_q, and fence_after_q after
+// the `>`), a line without one ends the quote and the fence with it and is
+// read again as a new line. the spaces and `>` are code, so the body stays
+// one run of tokens for an embedded language
+function fence_states(kind: string, char: string, quoted: boolean): Record<string, GrammarState> {
+  const states: Record<string, GrammarState> = {};
+  const body = enter("fence_body");
+  for (const count of FENCE_LENGTHS) {
+    const name = (part: string) => `fence_${part}_${kind}_${count}`;
+    const home = name(quoted ? "after_q" : "home");
+    states[name(quoted ? "info_q" : "info")] = {
+      rules: [
+        ...(char === "`" ? [match("`", TOKENS.code_fence)] : []),
+        on("\n", goto(home)),
+        fallback({ token: TOKENS.code_language }),
+      ],
+    };
+    // 4 or more spaces of indent make the line code, after a `>` 5, as the
+    // `>` takes one space with it
+    states[home] = {
+      rules: [
+        match("\n", TOKENS.raw_code_block, quoted ? goto(name("home_q")) : {}),
+        match([quoted ? "     " : "    ", "\t"], TOKENS.raw_code_block, body),
+        match(" ", TOKENS.raw_code_block),
+        on(char.repeat(count), enter(`fence_close_${kind}`)),
+        fallback({ token: TOKENS.raw_code_block, ...body }),
+      ],
+    };
+    if (quoted) {
+      states[name("home_q")] = {
+        rules: [
+          on(["    ", "\t"], goto("fence_quote_end")),
+          on(" "),
+          match(">", TOKENS.raw_code_block, goto(home)),
+          fallback(goto("block_start")),
+        ],
+      };
+    }
+  }
+  return states;
+}
+
+// the close probes: a run of `char` and then spaces or tabs to the line
+// break close the fence, other text makes the line code
+function fence_close_states(): Record<string, GrammarState> {
+  const close = goto("fence_close_tail");
+  const code = enter("fence_body");
+  const probe = (rules: GrammarState["rules"]): GrammarState => ({
+    mode: "probe",
+    fallback: "fence_close_tail",
+    rules,
+  });
+  return {
+    fence_close_btick: probe([
+      on("`"),
+      on(SPACE, goto("fence_close_space")),
+      on(EOL, close),
+      fallback(code),
+    ]),
+    fence_close_tilde: probe([
+      on("~"),
+      on(SPACE, goto("fence_close_space")),
+      on(EOL, close),
+      fallback(code),
+    ]),
+    fence_close_space: probe([on(SPACE), on(EOL, close), fallback(code)]),
+  };
+}
+
+// a backtick fence opens when its info string has no backtick. the probes
+// read past the run and then the info string to the line break
+function fence_open_states(quoted: boolean): Record<string, GrammarState> {
+  const q = quoted ? "_q" : "";
+  const fence = goto(`fence_open_run${q}`);
+  return {
+    [`fence_open_btick${q}`]: {
+      mode: "probe",
+      fallback: `fence_open_run${q}`,
+      rules: [on("`"), on(EOL, fence), fallback(goto(`fence_open_info${q}`))],
+    },
+    [`fence_open_info${q}`]: {
+      mode: "probe",
+      fallback: `fence_open_run${q}`,
+      rules: [on("`", goto("fence_text")), on(EOL, fence)],
+    },
+    [`fence_open_run${q}`]: {
+      rules: FENCE_LENGTHS.map((count) =>
+        match(
+          "`".repeat(count),
+          TOKENS.code_fence,
+          goto(`fence_${quoted ? "info_q" : "info"}_btick_${count}`),
+        ),
+      ),
+    },
+  };
+}
+
+// a backtick run at the start of a line that has another backtick opens no
+// fence. it opens a code span when a run of its length closes it on the
+// line, and is text otherwise. code spans elsewhere are single backticks
+function fence_text_states(): Record<string, GrammarState> {
+  const runs = (skip: number) =>
+    [6, 5, 4, 3, 2, 1].filter((count) => count !== skip).map((count) => "`".repeat(count));
+  const states: Record<string, GrammarState> = {
+    fence_text: {
+      rules: FENCE_LENGTHS.map((count) => on("`".repeat(count), goto(`fence_text_${count}`))),
+    },
+    fence_text_plain: { rules: [on("`"), fallback(goto("inline_content"))] },
+  };
+  for (const count of FENCE_LENGTHS) {
+    const ticks = "`".repeat(count);
+    states[`fence_text_${count}`] = {
+      mode: "probe",
+      fallback: "fence_text_plain",
+      rules: [
+        on(runs(count)),
+        on(ticks, goto(`fence_span_${count}`)),
+        on(EOL, goto("fence_text_plain")),
+      ],
+    };
+    states[`fence_span_${count}`] = {
+      rules: [match(ticks, TOKENS.code_open, goto(`fence_span_body_${count}`))],
+    };
+    states[`fence_span_body_${count}`] = {
+      rules: [
+        match(runs(count), TOKENS.code),
+        match(ticks, TOKENS.code_close, goto("inline_content")),
+        fallback({ token: TOKENS.code }),
+      ],
+    };
+  }
+  return states;
+}
+
 export default define_grammar({
   name: "markdown",
   states: {
@@ -636,46 +841,8 @@ export default define_grammar({
     //
     // ordering matters. longer / more-specific block prefixes come first.
     // -------------------------------------------------------------------
-    block_start: {
-      rules: [
-        // blank lines / line endings consumed without emitting.
-        on(["\n", "\r"]),
-
-        // indented code block: exactly 4 leading spaces (or tab).
-        match(["    ", "\t"], TOKENS.code_block, enter("indented_code")),
-
-        // fenced code blocks. backtick and tilde fences are separate
-        // states so the close must match the open character.
-        match(["``````", "`````", "````", "```"], TOKENS.code_fence, goto("fence_info_btick")),
-        match(["~~~~~~", "~~~~~", "~~~~", "~~~"], TOKENS.code_fence, goto("fence_info_tilde")),
-
-        // atx heading markers — 1 to 6 hashes followed by space/eol.
-        match(
-          ["######", "#####", "####", "###", "##", "#"],
-          TOKENS.heading_marker,
-          goto("heading_space"),
-        ),
-
-        // thematic break: ---, ***, ___. three or more chars.
-        match(["---", "***", "___"], TOKENS.hr, goto("thematic_break_tail")),
-
-        // blockquote marker. stays in block_start so `> > foo` dispatches
-        // recursively: two markers, then the inner content is block-start
-        // dispatched as a fresh line.
-        match(">", TOKENS.blockquote_marker),
-
-        // bullet list marker. `- `, `* `, `+ ` (marker + space).
-        match(["- ", "* ", "+ "], TOKENS.list_marker, goto("list_body_probe")),
-
-        // leading whitespace (1-3 spaces or a tab) — consume without
-        // emitting so the block dispatch continues correctly for
-        // indented lists and compositions like `> # heading`.
-        on([" ", "\t"]),
-
-        // fallback: anything else on this line is a paragraph.
-        fallback(goto("inline_content")),
-      ],
-    },
+    block_start: { rules: block_rules(false) },
+    block_start_q: { rules: block_rules(true) },
 
     // heading_space — between the `#` prefix and the heading text.
     // commonmark requires a space (or eol) after the hashes; without
@@ -807,7 +974,10 @@ export default define_grammar({
     // previous line's content if another indented_code line follows
     // (same token type = coalesced).
     indented_code: {
-      rules: [match("\n", TOKENS.code_block, leave()), fallback({ token: TOKENS.code_block })],
+      rules: [
+        match("\n", TOKENS.code_block, goto("block_start")),
+        fallback({ token: TOKENS.code_block }),
+      ],
     },
 
     // thematic_break_tail — consumes any trailing `-` / `*` / `_` / space
@@ -820,51 +990,30 @@ export default define_grammar({
       ],
     },
 
-    // -------------------------------------------------------------------
-    // fenced code blocks.
-    //
-    // fence_info_*: the info string (language + metadata) on the open
-    // line. terminates at \n, then we enter the body state.
-    //
-    // fence_body_*: raw code body. on \n, try to match the close fence
-    // (fence_maybe_close_*). if it fails, go back to body.
-    // -------------------------------------------------------------------
-    fence_info_btick: {
-      rules: [on("\n", goto("fence_body_btick")), fallback({ token: TOKENS.code_language })],
+    // fenced code blocks, see fence_states
+    ...fence_states("btick", "`", false),
+    ...fence_states("btick", "`", true),
+    ...fence_states("tilde", "~", false),
+    ...fence_states("tilde", "~", true),
+    ...fence_open_states(false),
+    ...fence_open_states(true),
+    ...fence_close_states(),
+
+    // the rest of a body line, the stack holds the fence it is in
+    fence_body: { rules: [on("\n", leave()), fallback({ token: TOKENS.raw_code_block })] },
+
+    // a line that ends a quoted fence is read again from its start
+    fence_quote_end: {
+      mode: "probe",
+      fallback: "block_start",
+      rules: [fallback(goto("block_start"))],
     },
 
-    fence_body_btick: {
-      rules: [
-        match("\n", TOKENS.raw_code_block, goto("fence_maybe_close_btick")),
-        fallback({ token: TOKENS.raw_code_block }),
-      ],
-    },
+    // a backtick run whose line has another backtick opens no fence, see
+    // fence_text_states
+    ...fence_text_states(),
 
-    fence_maybe_close_btick: {
-      rules: [
-        match(["``````", "`````", "````", "```"], TOKENS.code_fence, goto("fence_close_tail")),
-        fallback(goto("fence_body_btick")),
-      ],
-    },
-
-    fence_info_tilde: {
-      rules: [on("\n", goto("fence_body_tilde")), fallback({ token: TOKENS.code_language })],
-    },
-
-    fence_body_tilde: {
-      rules: [
-        match("\n", TOKENS.raw_code_block, goto("fence_maybe_close_tilde")),
-        fallback({ token: TOKENS.raw_code_block }),
-      ],
-    },
-
-    fence_maybe_close_tilde: {
-      rules: [
-        match(["~~~~~~", "~~~~~", "~~~~", "~~~"], TOKENS.code_fence, goto("fence_close_tail")),
-        fallback(goto("fence_body_tilde")),
-      ],
-    },
-
+    // a closing fence line, from its run to the line break
     fence_close_tail: {
       rules: [
         match("\n", TOKENS.code_fence, goto("block_start")),
