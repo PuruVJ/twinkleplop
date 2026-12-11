@@ -996,3 +996,45 @@ describe("a crlf ends a link destination or title as an lf does", () => {
     expect(read(input.replace(/\n/g, "\r\n"))).toEqual(read(input));
   });
 });
+
+// which lines hold fence code: a fence marker, its info string or its body
+const fence_lines = (input: string) => {
+  const code = [...input].map(() => false);
+  for (const token of get_tokens(input)) {
+    if (/^(code_fence|code_language|raw_code_block)$/.test(token.type)) {
+      code.fill(true, token.start, token.end);
+    }
+  }
+  let at = 0;
+  return input.split("\n").map((line) => {
+    const held = code.slice(at, at + line.length).some(Boolean);
+    at += line.length + 1;
+    return held;
+  });
+};
+
+describe("fence lines follow commonmark (#221)", () => {
+  it.each([
+    ["```a`b\nnot code", [false, false]],
+    ["``` a ` b\nnot code\n```", [false, false, true]],
+    ["> ```a`b\n> not code", [false, false]],
+    ["```````\ncode\n```````\nafter", [true, true, true, false]],
+    ["```js\nx\n```js\nstill code", [true, true, true, true]],
+    ["```\nx\n```  \nafter", [true, true, true, false]],
+  ])("%j", (input, lines) => {
+    expect(fence_lines(input)).toEqual(lines);
+  });
+});
+
+describe("a fence in a block quote ends with the quote (#223)", () => {
+  it.each([
+    ["> ```\nx\n> y", [true, false, false]],
+    ["> ```\n> a\n\nb", [true, true, false, false]],
+    ["> ```\n> a\n> ```\nb", [true, true, true, false]],
+    ["> ```\n>a\n  > b\n>    ```\nc", [true, true, true, true, false]],
+    ["> ```\n> a\n```\nb", [true, true, true, true]],
+    ["- a\n> ```\n> b\nc", [false, true, true, false]],
+  ])("%j", (input, lines) => {
+    expect(fence_lines(input)).toEqual(lines);
+  });
+});
